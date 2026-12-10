@@ -682,6 +682,60 @@ func modificationScope(m *resultsModel, ids []string) (label string, studyLevel 
 	return label, false, nil
 }
 
+// niftiScope maps a Local Browse selection onto a Convert to NIfTI run, which
+// covers one study (user decision 2026-12-10): series of one study, the study
+// itself, or a patient holding just one study. A selection spanning studies is
+// refused — their series numbers repeat, so the files of one export folder
+// would be told apart only by _2 suffixes, saying nothing about which study
+// each came from. label names the study, saying how many of its series are
+// selected when that is not all of them.
+func niftiScope(m *resultsModel, ids []string) (label string, err error) {
+	studies := map[string]bool{}
+	selected := map[string]bool{}
+	for _, id := range ids {
+		n, ok := m.nodes[id]
+		if !ok {
+			continue
+		}
+		selected[id] = true
+		switch n.kind {
+		case kindPatient:
+			for _, s := range m.childUIDs(id) {
+				studies[s] = true
+				selected[s] = true
+			}
+		case kindStudy:
+			studies[id] = true
+		case kindSeries:
+			studies[n.parentID] = true
+		}
+	}
+	switch {
+	case len(studies) == 0:
+		return "", fmt.Errorf("nothing selected — click tree items to select them first")
+	case len(studies) > 1:
+		return "", fmt.Errorf("the selection spans %d studies. Convert to NIfTI writes one study per run, since "+
+			"series numbers repeat between studies and their files would share one export folder. "+
+			"Select series of a single study, or the study itself", len(studies))
+	}
+	var studyID string
+	for id := range studies {
+		studyID = id
+	}
+	label = m.labelFor(studyID)
+	if !selected[studyID] {
+		total, chosen := 0, 0
+		for _, child := range m.childUIDs(studyID) {
+			total++
+			if selected[child] {
+				chosen++
+			}
+		}
+		label += fmt.Sprintf(" (%d of %d series selected)", chosen, total)
+	}
+	return label, nil
+}
+
 // modificationProfileItems returns one menu item per modification profile, in
 // the order Preferences sets (order is Settings.ModProfileOrder), each calling
 // run with that name. profiles.json is re-read on every call so hand-edits take
@@ -1186,6 +1240,13 @@ func buildLocalBrowseContent(a fyne.App, w fyne.Window, cfg *Settings, cat *cata
 					reportStatus)
 			})...)
 		}
+		// Convert to NIfTI: a series, or every series of a study — a volume is
+		// a property of one series, and a patient's studies would only mix
+		// their series numbers in one folder.
+		niftiItem := fyne.NewMenuItem("Convert to NIfTI…", func() {
+			showNiftiDialog(w, cfg, capturedLabel, capturedPaths, reportStatus)
+		})
+		niftiItem.Disabled = studyUID == "" || len(capturedPaths) == 0
 		copyUID := fyne.NewMenuItem("Copy UID", func() { w.Clipboard().SetContent(uid) })
 		copyLabel := fyne.NewMenuItem("Copy label", func() { w.Clipboard().SetContent(model.labelFor(id)) })
 		popup := widget.NewPopUpMenu(fyne.NewMenu("",
@@ -1195,6 +1256,7 @@ func buildLocalBrowseContent(a fyne.App, w fyne.Window, cfg *Settings, cat *cata
 			openFolderItem,
 			pushItem,
 			modItem,
+			niftiItem,
 			deleteItem,
 			fyne.NewMenuItemSeparator(),
 			copyUID, copyLabel,
@@ -1540,6 +1602,23 @@ func buildLocalBrowseContent(a fyne.App, w fyne.Window, cfg *Settings, cat *cata
 		menu.ShowAtPosition(fyne.NewPos(pos.X, max(0, pos.Y-menu.MinSize().Height)))
 	})
 
+	// Convert Selected… converts exactly the selected series to NIfTI — the
+	// way to convert some of a study's series, which the right-click item
+	// (a whole series or study) cannot. One study per run (niftiScope).
+	convertSelectedBtn := widget.NewButton("Convert Selected…", func() {
+		ids := sel.IDs()
+		if len(ids) == 0 {
+			scanStatusLbl.SetText("Nothing selected — click tree items to select them first.")
+			return
+		}
+		label, err := niftiScope(model, ids)
+		if err != nil {
+			dialog.ShowInformation("Convert Selected", err.Error()+".", w)
+			return
+		}
+		showNiftiDialog(w, cfg, label, collectSelected(), reportStatus)
+	})
+
 	// Previewing and the external viewer are on each tree item's right-click
 	// menu (Preview Images, Open in Viewer), acting on the item clicked. The
 	// bottom bar once had Preview and Open in Viewer buttons too, but they
@@ -1551,6 +1630,7 @@ func buildLocalBrowseContent(a fyne.App, w fyne.Window, cfg *Settings, cat *cata
 		container.NewHBox(
 			pushSelectedBtn,
 			modifySelectedBtn,
+			convertSelectedBtn,
 			deleteSelectedBtn,
 			layout.NewSpacer(),
 			widget.NewButton("Select All", func() { sel.SelectAll(model.activeRoots()) }),

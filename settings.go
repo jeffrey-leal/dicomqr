@@ -91,6 +91,19 @@ type Settings struct {
 	// modification time.
 	ModifyOutputDir string `json:"modifyOutputDir"`
 
+	// NiftiOutputDir is the default output folder for Convert to NIfTI, kept
+	// apart from ModifyOutputDir (user decision 2026-12-10): de-identified
+	// exports and NIfTI volumes go to different places. Used the same way —
+	// no picker on routine runs, the first folder chosen saved here — and
+	// likewise must lie outside the download folder.
+	NiftiOutputDir string `json:"niftiOutputDir,omitempty"`
+	// NiftiUncompressed writes .nii rather than .nii.gz by default; the
+	// Convert to NIfTI window can still choose either for one run.
+	NiftiUncompressed bool `json:"niftiUncompressed,omitempty"`
+	// NiftiNoSidecar leaves out the JSON sidecar by default (it is written
+	// unless this is set); the window can still choose either for one run.
+	NiftiNoSidecar bool `json:"niftiNoSidecar,omitempty"`
+
 	// ModProfileOrder is the order the modification profiles are listed in —
 	// Preferences and both Modification menus — by name. It lives here rather
 	// than in profiles.json because that file is a name-keyed map shared with

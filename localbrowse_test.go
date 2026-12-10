@@ -560,6 +560,47 @@ func scopeFixture() *resultsModel {
 	return m
 }
 
+// TestNiftiScope: Convert Selected converts one study per run — series of it,
+// the study, or a patient with only that study — and refuses a selection
+// spanning studies.
+func TestNiftiScope(t *testing.T) {
+	m := scopeFixture()
+	cases := []struct {
+		name      string
+		ids       []string
+		labelTail string // suffix the label must carry; "" = exactly the study label
+		wantErr   bool
+	}{
+		{name: "series subset of one study", ids: []string{"R:R1", "R:R3"}, labelTail: " (2 of 3 series selected)"},
+		{name: "whole study", ids: []string{"S:S1", "R:R1", "R:R2", "R:R3"}},
+		{name: "patient with one study", ids: []string{"P:P2", "S:S3", "R:R5"}},
+		{name: "series across two studies", ids: []string{"R:R1", "R:R4"}, wantErr: true},
+		{name: "patient with two studies", ids: []string{"P:P1"}, wantErr: true},
+		{name: "two patients", ids: []string{"R:R1", "R:R5"}, wantErr: true},
+		{name: "nothing known", ids: []string{"R:gone"}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			label, err := niftiScope(m, tc.ids)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected an error, got label %q", label)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !strings.HasSuffix(label, tc.labelTail) {
+				t.Errorf("label %q lacks suffix %q", label, tc.labelTail)
+			}
+			if tc.labelTail == "" && strings.Contains(label, "selected") {
+				t.Errorf("whole-study label %q should not describe a partial selection", label)
+			}
+		})
+	}
+}
+
 // TestModificationScope covers how a Local Browse selection maps onto a
 // Modification run: a subset of one study's series is a study-level run, a
 // selection across studies of one patient is patient-level, and one spanning

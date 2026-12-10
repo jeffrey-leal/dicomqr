@@ -795,6 +795,34 @@ func showPreferencesDialog(a fyne.App, parent fyne.Window, current *appTheme, cf
 		),
 	)
 
+	// NIfTI conversion: its own output folder (user decision 2026-12-10), kept
+	// apart from the de-identified exports, and whether files are compressed.
+	niftiOutDirEntry := widget.NewEntry()
+	niftiOutDirEntry.SetText(cfg.NiftiOutputDir)
+	niftiOutDirEntry.SetPlaceHolder("No default — the first folder chosen in the Convert to NIfTI window is saved here")
+	niftiOutBrowseBtn := widget.NewButton("Browse…", func() {
+		start := strings.TrimSpace(niftiOutDirEntry.Text)
+		go func() {
+			dir, ok := browseFolder(w.Title(), "Choose default output folder for NIfTI files", start)
+			if !ok {
+				return
+			}
+			fyne.Do(func() { niftiOutDirEntry.SetText(dir) })
+		}()
+	})
+	niftiOutItem := widget.NewFormItem("Output folder",
+		container.NewBorder(nil, nil, nil, niftiOutBrowseBtn, niftiOutDirEntry))
+	niftiOutItem.HintText = "Used directly by Convert to NIfTI (no picker on routine runs); must be outside the download folder"
+	niftiGzCheck := widget.NewCheck("Compress (.nii.gz)", nil)
+	niftiGzCheck.SetChecked(!cfg.NiftiUncompressed)
+	niftiGzItem := widget.NewFormItem("Compression", niftiGzCheck)
+	niftiGzItem.HintText = "The default; the Convert to NIfTI window can choose either for one run"
+	niftiSidecarCheck := widget.NewCheck("Write a JSON sidecar (.json) beside each file", nil)
+	niftiSidecarCheck.SetChecked(!cfg.NiftiNoSidecar)
+	niftiSidecarItem := widget.NewFormItem("Sidecar", niftiSidecarCheck)
+	niftiSidecarItem.HintText = "Acquisition details, never names, IDs, dates or UIDs; the window can choose for one run"
+	niftiSection := prefSection("NIfTI Conversion", widget.NewForm(niftiOutItem, niftiGzItem, niftiSidecarItem))
+
 	cancelBtn := widget.NewButton("Cancel", func() { w.Close() })
 	applyBtn := widget.NewButton("Apply", func() {
 		current.isDark = themeSelect.Selected == "Dark"
@@ -842,6 +870,9 @@ func showPreferencesDialog(a fyne.App, parent fyne.Window, current *appTheme, cf
 		updated.TagProfiles = pendingTagProfiles
 		updated.RetrieveStallTimeoutSec = stall
 		updated.ModifyOutputDir = strings.TrimSpace(modOutDirEntry.Text)
+		updated.NiftiOutputDir = strings.TrimSpace(niftiOutDirEntry.Text)
+		updated.NiftiUncompressed = !niftiGzCheck.Checked
+		updated.NiftiNoSidecar = !niftiSidecarCheck.Checked
 		// Only from a store that loaded: with profiles.json unreadable the list
 		// is empty, and saving that would throw the user's order away.
 		if modProfilesLoadErr == nil {
@@ -856,6 +887,12 @@ func showPreferencesDialog(a fyne.App, parent fyne.Window, current *appTheme, cf
 		if updated.ModifyOutputDir != "" && pathWithinDir(updated.ModifyOutputDir, updated.DownloadDir) {
 			dialog.ShowError(fmt.Errorf(
 				"the default modification output folder must be outside the download folder (%s) — modified files are never mixed into the local index",
+				updated.DownloadDir), w)
+			return
+		}
+		if updated.NiftiOutputDir != "" && pathWithinDir(updated.NiftiOutputDir, updated.DownloadDir) {
+			dialog.ShowError(fmt.Errorf(
+				"the NIfTI output folder must be outside the download folder (%s), which holds DICOM files only",
 				updated.DownloadDir), w)
 			return
 		}
@@ -905,7 +942,7 @@ func showPreferencesDialog(a fyne.App, parent fyne.Window, current *appTheme, cf
 		container.NewTabItem("User Interface",
 			container.NewVScroll(padForScrollbar(container.NewVBox(appearanceSection, viewerSection, hlSection, tpSection)))),
 		container.NewTabItem("Modification & Export",
-			container.NewVScroll(padForScrollbar(container.NewVBox(modProfileSection, defaultsSection)))),
+			container.NewVScroll(padForScrollbar(container.NewVBox(modProfileSection, defaultsSection, niftiSection)))),
 	)
 
 	minSize := canvas.NewRectangle(color.Transparent)
