@@ -200,3 +200,24 @@ func TestServiceDispatcher_PeerRequestMessageIDCollision(t *testing.T) {
 		t.Error("response was not forwarded to the local command")
 	}
 }
+
+// A command begun after the dispatcher has closed is refused: close() ends the
+// commands it finds, once, so this one would wait for a response for ever.
+func TestServiceDispatcher_NewCommandAfterClose(t *testing.T) {
+	disp := newServiceDispatcher("test3")
+	cm := newContextManager("cm3", nil)
+	entry := contextManagerEntry{contextID: 3, abstractSyntaxUID: "1", transferSyntaxUID: "ts"}
+
+	running, err := disp.newCommand(cm, entry)
+	if err != nil {
+		t.Fatalf("newCommand failed: %v", err)
+	}
+	disp.close()
+	if _, ok := <-running.upcallCh; ok {
+		t.Error("close() must end a running command")
+	}
+	if _, err := disp.newCommand(cm, entry); err == nil {
+		t.Error("newCommand must fail once the dispatcher is closed")
+	}
+	disp.close() // a second close is harmless
+}

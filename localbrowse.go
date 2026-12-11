@@ -675,7 +675,7 @@ func modificationScope(m *resultsModel, ids []string) (label string, studyLevel 
 		return label, true, nil
 	}
 
-	label = m.labelFor(patientID)
+	label = m.labelFor(patientID) + m.hiddenNote(patientID)
 	if !selected[patientID] {
 		label += fmt.Sprintf(" (selection from %d studies)", len(studies))
 	}
@@ -1201,7 +1201,7 @@ func buildLocalBrowseContent(a fyne.App, w fyne.Window, cfg *Settings, cat *cata
 		})
 		previewItem.Disabled = studyUID == "" // patient-level: too broad to preview
 
-		capturedLabel := model.labelFor(id)
+		capturedLabel := model.labelFor(id) + model.hiddenNote(id)
 		// Tag-level review: the dicomhdr-style tag inspector over this node's
 		// files, in its own window. Enabled at every level — files are parsed
 		// concurrently and the tree populates incrementally, so even a whole
@@ -1220,7 +1220,7 @@ func buildLocalBrowseContent(a fyne.App, w fyne.Window, cfg *Settings, cat *cata
 		pushItem := fyne.NewMenuItem("Push to PACS…", func() {
 			showPushDialog(w, cfg, capturedPaths,
 				fmt.Sprintf("Push %d file(s) from %q to a DICOM destination.",
-					len(capturedPaths), model.labelFor(id)), reportStatus)
+					len(capturedPaths), capturedLabel), reportStatus)
 		})
 		deleteItem := fyne.NewMenuItem("Delete…", func() {
 			showDeleteDialog(w, cfg, capturedPaths,
@@ -1269,22 +1269,7 @@ func buildLocalBrowseContent(a fyne.App, w fyne.Window, cfg *Settings, cat *cata
 		model.isBranch,
 		func(_ bool) fyne.CanvasObject { return newQueryRow(onTapped, onMenu) },
 		func(id widget.TreeNodeID, _ bool, node fyne.CanvasObject) {
-			row := node.(*queryRow)
-			row.nodeID = id
-			row.ct.Text = model.labelFor(id)
-			row.ct.TextSize = theme.TextSize()
-			if sel.Selected(id) {
-				if cfg.SelectionColor != "" {
-					row.ct.Color = hexToColor(cfg.SelectionColor)
-				} else {
-					row.ct.Color = theme.Color(theme.ColorNamePrimary)
-				}
-				row.ct.TextStyle = fyne.TextStyle{Bold: cfg.SelectionBold, Italic: cfg.SelectionItalic}
-			} else {
-				row.ct.Color = theme.Color(theme.ColorNameForeground)
-				row.ct.TextStyle = fyne.TextStyle{}
-			}
-			row.Refresh()
+			node.(*queryRow).show(id, model, sel, cfg)
 		},
 	)
 	treeCollapseFix(tree)
@@ -1522,36 +1507,7 @@ func buildLocalBrowseContent(a fyne.App, w fyne.Window, cfg *Settings, cat *cata
 		folderLabel,
 	)
 
-	filterEntry := widget.NewEntry()
-	filterEntry.SetPlaceHolder("Filter results…")
-	var filterDebounce *time.Timer
-	filterEntry.OnChanged = func(s string) {
-		if filterDebounce != nil {
-			filterDebounce.Stop()
-		}
-		filterDebounce = time.AfterFunc(150*time.Millisecond, func() {
-			fyne.Do(func() {
-				model.setFilter(s)
-				if s != "" {
-					tree.OpenAllBranches()
-				}
-				tree.Refresh()
-			})
-		})
-	}
-
-	filterBar := container.NewBorder(nil, nil, nil,
-		container.NewHBox(
-			widget.NewButton("Expand All", func() { tree.OpenAllBranches() }),
-			widget.NewButton("Collapse All", func() { collapseAllTree(tree) }),
-			widget.NewButton("Clear", func() {
-				filterEntry.SetText("")
-				model.setFilter("")
-				tree.Refresh()
-			}),
-		),
-		filterEntry,
-	)
+	filterBar := newFilterBar(model, sel, tree)
 
 	collectSelected := func() []string { return sel.Paths(seriesFiles) }
 

@@ -215,6 +215,15 @@ func (r *retrieveRun) status() (started, limit int, degraded bool) {
 	return r.started, r.limit, r.degraded
 }
 
+// beganParallel reports whether the running attempt at target idx began while
+// more than one association was allowed, and so whether its failure earns a
+// re-run. For the do function given to run.
+func (r *retrieveRun) beganParallel(idx int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.startedParallel[idx]
+}
+
 // degradedBy reports the failure that made the run drop to one association,
 // or nil if it never did.
 func (r *retrieveRun) degradedBy() error {

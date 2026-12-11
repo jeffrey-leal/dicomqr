@@ -21,6 +21,11 @@ type serviceDispatcher struct {
 
 	mu sync.Mutex
 
+	// closed is set by close(). newCommand refuses from then on (dicomqr local
+	// patch): close() ends the commands it finds, once, so a command created
+	// after it would wait for a response for ever.
+	closed bool // guarded by mu
+
 	// Set of locally-initiated DIMSE commands running (created by
 	// newCommand). Keys are our message IDs; responses from the peer are
 	// routed here by MessageIDBeingRespondedTo.
@@ -124,6 +129,9 @@ func (disp *serviceDispatcher) newCommand(
 	disp.mu.Lock()
 	defer disp.mu.Unlock()
 
+	if disp.closed {
+		return nil, fmt.Errorf("dicom.serviceDispatcher(%s): the association is closed", disp.label)
+	}
 	for msgID := disp.lastMessageID + 1; msgID != disp.lastMessageID; msgID++ {
 		if _, ok := disp.activeCommands[msgID]; ok {
 			continue
@@ -271,6 +279,7 @@ func (disp *serviceDispatcher) handleEvent(event upcallEvent) {
 func (disp *serviceDispatcher) close() {
 	disp.closeOnce.Do(func() {
 		disp.mu.Lock()
+		disp.closed = true
 		for _, cs := range disp.activeCommands {
 			close(cs.upcallCh)
 		}
@@ -279,7 +288,6 @@ func (disp *serviceDispatcher) close() {
 		}
 		disp.mu.Unlock()
 	})
-	// TODO(saito): prevent new command from launching.
 }
 
 func newServiceDispatcher(label string) *serviceDispatcher {

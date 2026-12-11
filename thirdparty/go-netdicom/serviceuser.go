@@ -210,6 +210,15 @@ func NewServiceUser(params ServiceUserParams) (*ServiceUser, error) {
 	return su, nil
 }
 
+// markClosed records that the association is gone, for a command that found its
+// channel closed (dicomqr local patch). Upstream set the status without the
+// lock, racing with the dispatcher's own write as it shuts down.
+func (su *ServiceUser) markClosed() {
+	su.mu.Lock()
+	su.status = serviceUserClosed
+	su.mu.Unlock()
+}
+
 func (su *ServiceUser) waitUntilReady() error {
 	su.mu.Lock()
 	defer su.mu.Unlock()
@@ -580,7 +589,7 @@ func (su *ServiceUser) CFind(qrLevel QRLevel, filter []*dicom.Element) chan CFin
 		for {
 			event, ok := <-cs.upcallCh
 			if !ok {
-				su.status = serviceUserClosed
+				su.markClosed()
 				ch <- CFindResult{Err: fmt.Errorf("Connection closed while waiting for C-FIND response")}
 				break
 			}
@@ -617,13 +626,26 @@ func (su *ServiceUser) CFind(qrLevel QRLevel, filter []*dicom.Element) chan CFin
 			}
 			if !isPending {
 				if resp.Status.Status != dimse.StatusSuccess {
-					ch <- CFindResult{Err: fmt.Errorf("C-FIND failed with status %04XH: %v", uint16(resp.Status.Status), resp.Status.ErrorComment)}
+					ch <- CFindResult{Err: &CFindStatusError{Status: resp.Status}}
 				}
 				break
 			}
 		}
 	}()
 	return ch
+}
+
+// CFindStatusError is a C-FIND the peer answered with a non-success final
+// status (dicomqr local patch). The association is intact — only this query
+// failed — so a caller sending several over one association can carry on with
+// the next, where an error from the association itself ends them all. Upstream
+// returned an untyped error, indistinguishable from the latter.
+type CFindStatusError struct {
+	Status dimse.Status
+}
+
+func (e *CFindStatusError) Error() string {
+	return fmt.Sprintf("C-FIND failed with status %04XH: %v", uint16(e.Status.Status), e.Status.ErrorComment)
 }
 
 // CGet runs a C-GET command. It calls "cb" sequentially for every dataset
@@ -707,7 +729,7 @@ func (su *ServiceUser) CGetWithProgress(qrLevel QRLevel, filter []*dicom.Element
 	for {
 		event, ok := <-cs.upcallCh
 		if !ok {
-			su.status = serviceUserClosed
+			su.markClosed()
 			return fmt.Errorf("Connection closed while waiting for C-GET response")
 		}
 		doassert(event.eventType == upcallEventData)
@@ -785,7 +807,7 @@ func (su *ServiceUser) CMove(qrLevel QRLevel, moveDestination string, filter []*
 	for {
 		event, ok := <-cs.upcallCh
 		if !ok {
-			su.status = serviceUserClosed
+			su.markClosed()
 			return fmt.Errorf("dicom.serviceUser: connection closed waiting for C-MOVE response")
 		}
 		resp, ok := event.command.(*dimse.CMoveRsp)

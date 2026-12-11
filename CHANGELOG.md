@@ -5,6 +5,17 @@
 ### Added
 
 - **Search by study description.** The Filters panel on the PACS Query tab has a *Study Description* field. Type any part of a description, in upper or lower case, and only the studies whose description contains it are listed: "chest" finds "CT CHEST W/O CONTRAST". The status bar says how many of the studies found match, such as "12 of 340 studies match". dicomqr does the matching itself once the PACS has answered, because DICOM servers match descriptions case-sensitively and would leave studies out without saying so. A description therefore shortens the list but not the query, so on a busy PACS combine it with a date range or a modality. Searching on a description alone asks for confirmation first, as searching on nothing does.
+- **Search by series description.** The Filters panel also has a *Series Description* field, which lists only the studies holding a series whose description contains the text: "mprage" finds a study with a series called "Sag T1 MPRAGE iso". Each study found opens with all of its series, the matching ones highlighted. DICOM has no way to ask which studies hold a given series, so dicomqr asks the PACS for the series of each study the other fields found. Narrow the search with a date range, a modality or a study description first: above 100 studies it asks before going on. The requests share the connections that the server profile's *Parallel transfers* allows. The status bar counts the studies checked, *Cancel search* keeps what has been found so far, and if some studies' series could not be listed the status bar says how many.
+
+### Changed
+
+- **The filter box above each tree now picks out studies.** Typing in *Filter results…* on the PACS Query, Local Browse or Import tab used to show every study of any patient with a match. It now shows only the studies that match, each with all of its series, and highlights the rows that contain the text. A patient with some studies hidden says so, such as "(2 of 3 studies shown)". In Local Browse, where every series is already in the tree, typing part of a series description finds every local study with such a series.
+- **What the filter hides can no longer be acted on.** Hidden studies and series are deselected as they disappear, so a retrieve, push, modification, conversion, import or delete never reaches anything that is not on screen. Clearing the filter does not select them again.
+
+### Fixed
+
+- **A study found again by a new search opened with no series under it.** If it had been open in the previous results, the tree opened it again without loading its series, and it had to be collapsed and expanded by hand. The tree now starts collapsed after every search, except that a series description search opens the studies it found with their series loaded.
+- **The manual said *Expand All* loads every study's series.** In the PACS Query tab it does not. The manual now says so, and how to load them.
 
 ## [1.27.0] — 2026-12-10
 

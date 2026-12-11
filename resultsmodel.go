@@ -52,6 +52,12 @@ type resultsModel struct {
 	roots    []string
 	filter   string
 	filtered []string // root-level IDs that survive the filter
+	// filteredStudies is each surviving patient's studies that do, while a
+	// filter is set.
+	filteredStudies map[string][]string
+	// seriesFilter is the series description the query that filled the model
+	// looked for; the series it matches are highlighted.
+	seriesFilter descriptionFilter
 }
 
 func newResultsModel() *resultsModel {
@@ -73,6 +79,8 @@ func (m *resultsModel) clear() {
 	m.nodes = make(map[string]*resultNode)
 	m.roots = nil
 	m.filtered = nil
+	m.filteredStudies = nil
+	m.seriesFilter = ""
 }
 
 // addStudy inserts a study node (and its parent patient node if needed).
@@ -210,24 +218,86 @@ func (m *resultsModel) unmarkSeriesLoaded(id string) {
 	}
 }
 
-// setFilter stores a filter string and recomputes the visible root list.
+// setFilter stores a filter string and recomputes the visible rows.
 func (m *resultsModel) setFilter(f string) {
-	m.filter = strings.ToLower(f)
+	m.filter = strings.ToLower(strings.TrimSpace(f))
 	m.applyFilter()
 }
 
+// applyFilter recomputes which patients and studies the filter shows. A study
+// is shown when its own row matches or any of its series does, and always with
+// all of its series — what is on screen is then the whole study, which is what
+// selecting it acts on. A patient whose own row matches keeps every study.
 func (m *resultsModel) applyFilter() {
+	m.filtered, m.filteredStudies = nil, nil
 	if m.filter == "" {
-		m.filtered = nil
 		return
 	}
-	var visible []string
+	m.filteredStudies = make(map[string][]string)
 	for _, id := range m.roots {
-		if m.nodeMatchesFilter(id) {
-			visible = append(visible, id)
+		studies := m.nodes[id].children
+		if !m.labelMatchesFilter(id) {
+			var matching []string
+			for _, s := range studies {
+				if m.nodeMatchesFilter(s) {
+					matching = append(matching, s)
+				}
+			}
+			studies = matching
+		}
+		if len(studies) > 0 {
+			m.filtered = append(m.filtered, id)
+			m.filteredStudies[id] = studies
 		}
 	}
-	m.filtered = visible
+}
+
+// labelMatchesFilter reports whether id's own row contains the filter text.
+func (m *resultsModel) labelMatchesFilter(id string) bool {
+	n, ok := m.nodes[id]
+	return ok && m.filter != "" && strings.Contains(strings.ToLower(n.label), m.filter)
+}
+
+// highlighted reports whether id's row is one the user is looking for, so the
+// tree can mark it: inside a study shown for one of its series, nothing else
+// says which.
+func (m *resultsModel) highlighted(id string) bool {
+	if m.labelMatchesFilter(id) {
+		return true
+	}
+	n, ok := m.nodes[id]
+	return ok && n.kind == kindSeries && m.seriesFilter != "" && m.seriesFilter.matches(n.seriesDesc)
+}
+
+// shown reports whether id is in the tree and not hidden by the filter. A row
+// inside a collapsed branch is shown.
+func (m *resultsModel) shown(id string) bool {
+	n, ok := m.nodes[id]
+	switch {
+	case !ok:
+		return false
+	case m.filter == "":
+		return true
+	case n.kind == kindPatient:
+		return len(m.filteredStudies[id]) > 0
+	case n.kind == kindStudy:
+		return slices.Contains(m.filteredStudies[n.parentID], id)
+	}
+	return m.shown(n.parentID)
+}
+
+// hiddenNote is the clause a patient's row carries while the filter hides some
+// of its studies, or "": everything done to the patient then reaches only the
+// studies shown, and the row has to say so.
+func (m *resultsModel) hiddenNote(id string) string {
+	n, ok := m.nodes[id]
+	if !ok || m.filter == "" || n.kind != kindPatient {
+		return ""
+	}
+	if shown := len(m.filteredStudies[id]); shown < len(n.children) {
+		return fmt.Sprintf("  (%d of %d studies shown)", shown, len(n.children))
+	}
+	return ""
 }
 
 func (m *resultsModel) nodeMatchesFilter(id string) bool {
@@ -235,7 +305,7 @@ func (m *resultsModel) nodeMatchesFilter(id string) bool {
 	if !ok {
 		return false
 	}
-	if strings.Contains(strings.ToLower(n.label), m.filter) {
+	if m.labelMatchesFilter(id) {
 		return true
 	}
 	for _, child := range n.children {
@@ -258,6 +328,9 @@ func (m *resultsModel) activeRoots() []string {
 
 // --- Fyne widget.Tree interface ---
 
+// childUIDs is the rows beneath id as the filter leaves them. Selection fan-out
+// and every action on a branch go through it too, so they reach exactly what
+// the tree shows.
 func (m *resultsModel) childUIDs(id string) []string {
 	if id == "" {
 		return m.activeRoots()
@@ -265,6 +338,9 @@ func (m *resultsModel) childUIDs(id string) []string {
 	n, ok := m.nodes[id]
 	if !ok {
 		return nil
+	}
+	if m.filter != "" && n.kind == kindPatient {
+		return m.filteredStudies[id]
 	}
 	return n.children
 }

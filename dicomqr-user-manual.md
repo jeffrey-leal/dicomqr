@@ -16,7 +16,7 @@ dicomqr is a Windows desktop application for querying, retrieving, and managing 
 Key capabilities:
 
 - Connect to any DICOM-compatible PACS server using configurable server profiles
-- Search for studies by patient name, patient ID, accession number, study description, date range, and modality
+- Search for studies by patient name, patient ID, accession number, study or series description, date range, and modality
 - Browse query results in an expandable Patient > Study > Series tree, sorted alphabetically, chronologically, and numerically
 - Retrieve entire studies or individual series to a local folder using C-MOVE or C-GET
 - Automatically organise downloaded files by patient, study, and series
@@ -165,22 +165,27 @@ Search is available only once you are connected. If you opened the panel before 
 | Patient ID | Matches the DICOM Patient ID (MRN). Supports wildcards. A trailing `*` is appended automatically. Leave blank to match all IDs. |
 | Accession No | Matches the DICOM Accession Number. Supports wildcards. A trailing `*` is appended automatically. Leave blank to match all accession numbers. |
 | Study Description | Lists only the studies whose Study Description contains this text, anywhere in it and whatever the case: `chest` finds CT CHEST W/O CONTRAST. Wildcards are not needed, and a `*` at either end is ignored. A study with no description is not listed. Leave blank to list every study. |
+| Series Description | Lists only the studies that hold a series whose Series Description contains this text, anywhere in it and whatever the case: `mprage` finds a study with a series called Sag T1 MPRAGE iso. Every kind of series counts, reports as well as images. Each study found is listed with all of its series, and the ones that matched are highlighted. Leave blank to list every study. |
 | Study Date From | The start of the study date range. Click the calendar icon to open a month-view date picker and select a date, or type directly into the field. Leave blank for no lower bound. |
 | Study Date To | The end of the study date range. Click the calendar icon to open a month-view date picker and select a date, or type directly into the field. Leave blank for no upper bound. |
 | Modality | Restricts results to one or more imaging modalities. Tick any combination: CT, MR, PT, NM, US, CR, DX, XA, RF. When multiple modalities are ticked, a separate query is sent for each and the results are merged. Leave all checkboxes unticked to include all modalities. |
 
-At least one field other than Study Description should be populated before searching. Sending a completely unconstrained query (all the other fields blank, no modalities ticked) may return a very large result set or be rejected by the PACS, so dicomqr asks you to confirm it first.
+At least one field other than Study Description and Series Description should be populated before searching. Sending a completely unconstrained query (all the other fields blank, no modalities ticked) may return a very large result set or be rejected by the PACS, so dicomqr asks you to confirm it first.
 
-Study Description works differently from the other fields: dicomqr applies it to the studies the PACS returns, rather than asking the PACS to. A DICOM server matches descriptions case-sensitively, so one asked for chest would leave out CT CHEST without saying so. This means a description shortens the list but not the query. On a busy PACS, combine it with a date range or a modality. If the PACS limits how many studies it returns, a matching study beyond that limit is not found.
+The two description fields work differently from the others: dicomqr applies them to what the PACS returns, rather than asking the PACS to. A DICOM server matches descriptions case-sensitively, so one asked for chest would leave out CT CHEST without saying so. This means a description shortens the list but not the query. On a busy PACS, combine it with a date range or a modality. If the PACS limits how many studies it returns, a matching study beyond that limit is not found.
+
+Series Description also makes the search longer. DICOM has no way to ask which studies hold a given series, so dicomqr asks the PACS to list the series of each study the other fields found, one request per study. When that is more than 100 studies, it asks you to confirm first. The requests are shared across the connections allowed by the profile's Parallel transfers (Section 4.1), or sent over one while a retrieve is running. The field cannot be used with a profile whose information model is Patient/Study Only, which has no series.
 
 
 ### 5.3  Running a Search
 
-With the Filters panel open, click Search inside the panel, or click the Search button in the server row, or press Ctrl+Enter. The panel closes, the results tree clears, and the query is sent to the PACS. The status bar shows "Querying…" during the search and reports the number of studies returned when complete or, with a Study Description entered, how many of them match.
+With the Filters panel open, click Search inside the panel, or click the Search button in the server row, or press Ctrl+Enter. The panel closes, the results tree clears, and the query is sent to the PACS. The status bar shows "Querying…" during the search and reports the number of studies returned when complete or, with a Study Description or Series Description entered, how many of them match.
+
+A search for a Series Description shows its progress in the status bar, with a Cancel search button beside it. Cancelling keeps the studies found by then. If the PACS cannot list the series of some studies, or stops responding, the status bar says how many studies were not checked: any of those may also match.
 
 A search cannot hang. Connecting gives up after the profile's Connect timeout, and once connected the search fails if the server sends nothing for 60 seconds; every match that arrives restarts the clock, so a long list that keeps coming is never cut off. If the server stops part-way, the studies already received are kept and the status bar says the list is incomplete and why, rather than reporting it as complete. The same limits apply when a study's series are listed and to worklist queries.
 
-Pressing Enter while the cursor is in the Patient Name, Patient ID, Accession No, or Study Description field also runs the search and closes the panel.
+Pressing Enter while the cursor is in the Patient Name, Patient ID, Accession No, Study Description, or Series Description field also runs the search and closes the panel.
 
 
 ### 5.4  Clearing the Search
@@ -203,18 +208,20 @@ Series — one or more series under each study. The label shows the series numbe
 
 Results are sorted automatically: patients alphabetically by name, studies within a patient chronologically by date (oldest first), and series within a study numerically by series number.
 
-The tree starts fully collapsed after each search. Click the expand arrow next to a patient node to reveal its studies. Click the expand arrow next to a study node to load its series — dicomqr sends a separate C-FIND query to the PACS at this point to retrieve series-level information. The series list is fetched once per study per session; collapsing and re-expanding a study does not repeat the query. If that query fails — the server refuses it or the connection drops — the status bar says so and the study is not marked as loaded: collapse and expand it again to retry.
+The tree starts fully collapsed after each search, except that a search for a Series Description opens the studies it found, with their series already loaded. Click the expand arrow next to a patient node to reveal its studies. Click the expand arrow next to a study node to load its series — dicomqr sends a separate C-FIND query to the PACS at this point to retrieve series-level information. The series list is fetched once per study per session; collapsing and re-expanding a study does not repeat the query. If that query fails — the server refuses it or the connection drops — the status bar says so and the study is not marked as loaded: collapse and expand it again to retry.
 
-The Expand All and Collapse All buttons above the tree open or close every branch at once. Expanding all branches also triggers the series C-FIND for any study that has not yet loaded its series.
+The Expand All and Collapse All buttons above the tree open or close every branch at once. Expand All does not ask the PACS for series, so a study whose series have not been loaded opens with nothing beneath it: collapse that study and expand it again to load them.
 
 Large result sets are inserted into the tree in batches so the window stays responsive; the status bar shows a `Loading results… N/total` count while the batch is being added.
 
 
 ### 6.2  Filtering Results
 
-Type any text into the filter bar above the results tree. The tree immediately redraws to show only rows whose label contains the typed text (case-insensitive). Parent nodes that contain a matching descendant are always shown. Click Clear at the right of the filter bar to remove the filter and restore the full tree.
+Type any text into the filter bar above the results tree. The tree shows only the studies that match, and highlights the rows that contain the text, in upper or lower case. A study matches when its own row contains the text or one of its series does, and it is shown with all of its series. When a patient's row contains the text, all of that patient's studies are shown. A patient with some studies hidden says so, for example "(2 of 3 studies shown)". Click Clear at the right of the filter bar to remove the filter and restore the full tree.
 
-The filter acts on the already-loaded results and does not send a new query to the PACS.
+Whatever the filter hides is also deselected, so a retrieve never includes a study that is not on screen. Retrieving a patient with some studies hidden retrieves only the ones shown. Clearing the filter does not select the hidden studies again.
+
+The filter acts on the already-loaded results and does not send a new query to the PACS. It can match a series only once that series has been loaded (Section 6.1). To search the series of every study, use the Series Description field instead (Section 5.2).
 
 
 ### 6.3  Selecting Items for Retrieval
@@ -347,7 +354,9 @@ If files are removed outside the application, clicking or right-clicking an affe
 
 ### 8.2  Filtering and Navigation
 
-Type in the filter bar to narrow the tree. Expand All, Collapse All, and Clear buttons are provided. The filter acts on the already-loaded tree and does not rescan the disk.
+Type in the filter bar to narrow the tree to the studies that match, with the matching rows highlighted, as in the Query Results tree (Section 6.2). Every study on disk already has its series in the tree, so typing part of a series description finds every local study with such a series: `mprage`, for example. Expand All, Collapse All, and Clear buttons are provided. The filter acts on the already-loaded tree and does not rescan the disk.
+
+Whatever the filter hides is also deselected, and a patient with some studies hidden stands for only the ones shown. Pushing, modifying, converting, or deleting therefore never touches a study that is not on screen.
 
 
 ### 8.3  Previewing Images
@@ -530,7 +539,7 @@ Selection works as in the Query Results tree (Section 6.3): a plain click select
 
 | Control | Action |
 |---|---|
-| Select All | Selects every currently visible (filtered) root node and all its descendants. |
+| Select All | Selects every patient, study, and series the filter shows. |
 | Clear Selection | Deselects everything. |
 | Push Selected… | Pushes all selected files to a chosen server. |
 | Modify Selected… | Runs a modification (de-identification) profile over exactly the selected files — choose the profile from the menu that opens above the button. See below. |
@@ -586,7 +595,7 @@ The folder imported from is remembered: it is filled in when the application nex
 
 Click rows in the tree to select them, the same way as in the Query Results tree (Section 6.3): a plain click selects one row and deselects everything else, Ctrl+click adds or removes a row, Shift+click selects the range from the last click, and Ctrl+Shift+click adds that range. Selecting a patient or study selects every series beneath it; Ctrl+click one of those series to deselect just that series. Click Import Selected to copy the selected files. Files already present in the destination (same SOP Instance UID at the same destination path) are skipped; the status label reports imported, already-present, and failed counts.
 
-Select All and Clear Selection buttons are provided. The filter bar narrows the tree in the same way as the other tabs.
+Select All and Clear Selection buttons are provided. The filter bar narrows the tree in the same way as the other tabs (Section 6.2), and only what it shows is imported.
 
 
 ## 10  Worklist Tab
@@ -931,10 +940,14 @@ The status bar at the bottom of the window provides real-time feedback. A colour
 | Connection failed | `Connection failed: <reason>` |
 | Disconnected | `Disconnected` |
 | Query in progress | `Querying…` |
+| Looking for a Series Description | `Checking the series of <N> studies… <D> done, <M> match` |
 | Loading results into the tree | `Loading results… <N>/<total>` |
 | Query complete | `Query complete — <N> studies` |
-| Query complete, with a Study Description entered | `Query complete — <M> of <N> studies match` |
-| Query complete, but the PACS sends no study descriptions to match | `Query complete — no match among <N> studies: the server sent no study descriptions` |
+| Query complete, with a Study Description or Series Description entered | `Query complete — <M> of <N> studies match` |
+| Query complete, but the PACS sends no descriptions to match | `Query complete — no match among <N> studies: the server sent no study descriptions`, or `no series descriptions` |
+| Search for a Series Description could not check every study | `Query incomplete — <M> of <N> studies match, <K> not checked: <reason>` |
+| Search for a Series Description cancelled | `Query cancelled — <M> of <N> studies match, <K> not checked` |
+| Search for a Series Description declined (over 100 studies) | `Query cancelled — <N> studies found, series not searched` |
 | Query cut short (some studies received) | `Query incomplete — <N> studies, then: <reason>` |
 | Query error | `Query error: <reason>` |
 | Retrieve starting | `Starting retrieve of <N> studies…` |

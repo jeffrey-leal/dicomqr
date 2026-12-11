@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -103,17 +105,71 @@ func TestStudyCountsWording(t *testing.T) {
 	}
 }
 
-// A description on its own is still an unconstrained query, and the warning
-// must not claim nothing was entered.
-func TestDescriptionFilterWarning(t *testing.T) {
-	const none = "No search parameters have been specified"
-	for _, blank := range []string{"", "  ", "*"} {
-		if got := newDescriptionFilter(blank).unconstrainedWarning(); !strings.Contains(got, none) {
-			t.Errorf("filter %q: warning %q", blank, got)
+func TestStudyCountsWithSeries(t *testing.T) {
+	base := studyCounts{received: 340, described: 300, matched: 40}
+	desc := base
+	desc.filtered = true
+	cases := []struct {
+		name    string
+		counts  studyCounts
+		matched int
+		search  seriesSearch
+		want    string
+	}{
+		{"series only", base, 12, seriesSearch{}, "12 of 340 studies match"},
+		{"both fields", desc, 1, seriesSearch{}, "1 of 340 studies matches"},
+		{"some not checked", base, 12, seriesSearch{unchecked: 3}, "12 of 340 studies match, 3 not checked"},
+		{"no descriptions sent", base, 0, seriesSearch{blank: true},
+			"no match among 340 studies: the server sent no series descriptions"},
+		{"none sent, some not checked", base, 0, seriesSearch{blank: true, unchecked: 2},
+			"no match among 340 studies: the server sent no series descriptions, 2 not checked"},
+	}
+	for _, c := range cases {
+		if got := c.counts.withSeries(c.matched, c.search).String(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
-	got := newDescriptionFilter("chest").unconstrainedWarning()
-	if strings.Contains(got, none) || !strings.Contains(got, "does not limit what the PACS sends") {
+}
+
+func TestQueryStatus(t *testing.T) {
+	studyErr, seriesErr := errors.New("connection lost"), errors.New("refused")
+	plain := studyCounts{received: 340, matched: 340}
+	whole := plain.withSeries(12, seriesSearch{})
+	part := plain.withSeries(12, seriesSearch{unchecked: 3})
+	cases := []struct {
+		counts   studyCounts
+		studyErr error
+		series   seriesSearch
+		stopped  bool
+		want     string
+	}{
+		{plain, nil, seriesSearch{}, false, "Query complete — 340 studies"},
+		{plain, studyErr, seriesSearch{}, false, "Query incomplete — 340 studies, then: connection lost"},
+		{whole, nil, seriesSearch{}, false, "Query complete — 12 of 340 studies match"},
+		{whole, studyErr, seriesSearch{}, false, "Query incomplete — 12 of 340 studies match, then: connection lost"},
+		// Studies left out because their series could not be listed are said.
+		{part, nil, seriesSearch{unchecked: 3, err: seriesErr}, false,
+			"Query incomplete — 12 of 340 studies match, 3 not checked: refused"},
+		{part, nil, seriesSearch{unchecked: 3, err: context.Canceled}, true,
+			"Query cancelled — 12 of 340 studies match, 3 not checked"},
+		// Cancelled too late to stop anything.
+		{whole, nil, seriesSearch{}, true, "Query complete — 12 of 340 studies match"},
+	}
+	for _, c := range cases {
+		if got := queryStatus(c.counts, c.studyErr, c.series, c.stopped); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
+	}
+}
+
+// A description on its own is still an unconstrained query, and the warning
+// must not claim nothing was entered.
+func TestUnconstrainedQueryWarning(t *testing.T) {
+	const none = "No search parameters have been specified"
+	if got := unconstrainedQueryWarning(false); !strings.Contains(got, none) {
+		t.Errorf("warning with nothing entered: %q", got)
+	}
+	if got := unconstrainedQueryWarning(true); strings.Contains(got, none) || !strings.Contains(got, "does not limit what the PACS sends") {
 		t.Errorf("warning with a description: %q", got)
 	}
 }

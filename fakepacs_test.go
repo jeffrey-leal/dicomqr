@@ -43,11 +43,18 @@ type fakePACS struct {
 	finds                 atomic.Int32            // SERIES-level C-FINDs answered
 	studies               map[string][]string     // StudyInstanceUID -> file paths
 	series                map[string][]fakeSeries // StudyInstanceUID -> its series, in order
+
+	// onFind, if set, runs before each SERIES-level C-FIND is answered, with
+	// the study asked about and the connection it came over: an error refuses
+	// that query, closing the connection is a server dropping the association,
+	// and not returning is one that has hung.
+	onFind func(uid string, conn net.Conn) error
 }
 
 // fakeSeries is one series of a generated study.
 type fakeSeries struct {
 	uid   string
+	desc  string // its Series Description; none is sent when empty
 	paths []string
 }
 
@@ -133,18 +140,6 @@ func newFakePACSSeries(t *testing.T, nStudies, seriesPerStudy, perSeries int, ma
 		AETitle:   "FAKEPACS",
 		RemoteAEs: destAEs,
 		CEcho:     func(netdicom.ConnectionState) dimse.Status { return dimse.Success },
-		CFind: func(_ netdicom.ConnectionState, _, _ string, filter []*dicom.Element, ch chan netdicom.CFindResult) {
-			defer close(ch)
-			f.finds.Add(1)
-			uid := filterString(filter, dicomtag.StudyInstanceUID)
-			for _, ser := range f.series[uid] {
-				ch <- netdicom.CFindResult{Elements: []*dicom.Element{
-					dicom.MustNewElement(dicomtag.StudyInstanceUID, uid),
-					dicom.MustNewElement(dicomtag.SeriesInstanceUID, ser.uid),
-					dicom.MustNewElement(dicomtag.NumberOfSeriesRelatedInstances, strconv.Itoa(len(ser.paths))),
-				}}
-			}
-		},
 		CMove: func(_ netdicom.ConnectionState, _, _ string, filter []*dicom.Element, ch chan netdicom.CMoveResult) {
 			serve(filter, ch)
 		},
@@ -183,11 +178,39 @@ func newFakePACSSeries(t *testing.T, nStudies, seriesPerStudy, perSeries int, ma
 			f.active.Add(1)
 			go func() {
 				defer f.active.Add(-1)
+				params := params
+				params.CFind = func(_ netdicom.ConnectionState, _, _ string, filter []*dicom.Element, ch chan netdicom.CFindResult) {
+					f.answerFind(conn, filter, ch)
+				}
 				netdicom.RunProviderForConn(ctx, conn, params)
 			}()
 		}
 	}()
 	return f
+}
+
+// answerFind answers a SERIES-level C-FIND that came over conn.
+func (f *fakePACS) answerFind(conn net.Conn, filter []*dicom.Element, ch chan netdicom.CFindResult) {
+	defer close(ch)
+	f.finds.Add(1)
+	uid := filterString(filter, dicomtag.StudyInstanceUID)
+	if f.onFind != nil {
+		if err := f.onFind(uid, conn); err != nil {
+			ch <- netdicom.CFindResult{Err: err}
+			return
+		}
+	}
+	for _, ser := range f.series[uid] {
+		elems := []*dicom.Element{
+			dicom.MustNewElement(dicomtag.StudyInstanceUID, uid),
+			dicom.MustNewElement(dicomtag.SeriesInstanceUID, ser.uid),
+			dicom.MustNewElement(dicomtag.NumberOfSeriesRelatedInstances, strconv.Itoa(len(ser.paths))),
+		}
+		if ser.desc != "" {
+			elems = append(elems, dicom.MustNewElement(dicomtag.SeriesDescription, ser.desc))
+		}
+		ch <- netdicom.CFindResult{Elements: elems}
+	}
 }
 
 // refuseAssociation reads an A-ASSOCIATE-RQ and answers A-ASSOCIATE-RJ:

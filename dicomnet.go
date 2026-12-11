@@ -255,23 +255,45 @@ func (c *DicomClient) connectTimeout() time.Duration {
 
 // cFindStream runs one C-FIND on an association of its own and hands each
 // matching identifier to emit, which returns false to stop early. It cannot
-// hang: the TCP connect is bounded by the profile's Connect timeout, and once
-// connected the association is aborted if the server sends nothing for
-// queryIdleTimeout or when ctx is cancelled. Aborting is what makes either
-// stick — CFind waits for the handshake and for each response with no deadline
-// of its own, so a query merely abandoned used to leave its goroutine and the
-// connection behind, and the worklist's Query button greyed out for good.
+// hang (findSession).
 func (c *DicomClient) cFindStream(ctx context.Context, op string, level netdicom.QRLevel,
 	filter []*dicom.Element, emit func([]*dicom.Element) bool) error {
 
+	s, err := c.openFind(ctx, op)
+	if err != nil {
+		return err
+	}
+	defer s.close()
+	return s.findElements(level, filter, emit)
+}
+
+// findSession is an association carrying one C-FIND after another. It cannot
+// hang: the TCP connect is bounded by the profile's Connect timeout, and once
+// connected the association is aborted if the server sends nothing for
+// queryIdleTimeout during a query, or when ctx is cancelled. Aborting is what
+// makes either stick — CFind waits for the handshake and for each response with
+// no deadline of its own, so a query merely abandoned used to leave its
+// goroutine and the connection behind, and the worklist's Query button greyed
+// out for good.
+type findSession struct {
+	ctx      context.Context
+	op       string // what errors call the operation
+	su       *netdicom.ServiceUser
+	idle     *time.Timer // aborts the association when a query goes silent
+	timedOut atomic.Bool
+	stop     func() bool // ends the watch on ctx
+}
+
+// openFind opens an association for queries. The caller closes it.
+func (c *DicomClient) openFind(ctx context.Context, op string) (*findSession, error) {
 	addr := fmt.Sprintf("%s:%d", c.profile.Host, c.profile.Port)
 	dialer := net.Dialer{Timeout: c.connectTimeout()}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
-		return fmt.Errorf("%s: connect to %s: %w", op, addr, err)
+		return nil, fmt.Errorf("%s: connect to %s: %w", op, addr, err)
 	}
 	su, err := netdicom.NewServiceUser(netdicom.ServiceUserParams{
 		CalledAETitle:  c.profile.RemoteAETitle,
@@ -280,41 +302,76 @@ func (c *DicomClient) cFindStream(ctx context.Context, op string, level netdicom
 	})
 	if err != nil {
 		conn.Close()
-		return fmt.Errorf("%s: create service user: %w", op, err)
+		return nil, fmt.Errorf("%s: create service user: %w", op, err)
 	}
 	su.SetConn(conn)
-	defer su.Release()
 
-	var timedOut atomic.Bool
-	idle := time.AfterFunc(queryIdleTimeout, func() {
-		timedOut.Store(true)
+	s := &findSession{ctx: ctx, op: op, su: su}
+	s.idle = time.AfterFunc(queryIdleTimeout, func() {
+		s.timedOut.Store(true)
 		su.Abort()
 	})
-	defer idle.Stop()
-	stop := context.AfterFunc(ctx, su.Abort)
-	defer stop()
+	s.stop = context.AfterFunc(ctx, su.Abort)
+	return s, nil
+}
 
-	// The reason the association ended early, if it did, outranks the
-	// "connection closed" error the abort itself produces.
-	why := func(err error) error {
-		switch {
-		case timedOut.Load():
-			return fmt.Errorf("%s: %w", op, errNoResponse{queryIdleTimeout})
-		case ctx.Err() != nil:
-			return ctx.Err()
-		}
-		return err
-	}
-	for r := range su.CFind(level, filter) {
-		idle.Reset(queryIdleTimeout)
+// findElements runs one C-FIND, handing each matching identifier to emit,
+// which returns false to stop early. After any error but a
+// *netdicom.CFindStatusError the session is finished with.
+func (s *findSession) findElements(level netdicom.QRLevel, filter []*dicom.Element,
+	emit func([]*dicom.Element) bool) error {
+
+	s.idle.Reset(queryIdleTimeout)
+	defer s.idle.Stop()
+	for r := range s.su.CFind(level, filter) {
+		s.idle.Reset(queryIdleTimeout)
 		if r.Err != nil {
-			return why(r.Err)
+			return s.why(r.Err)
 		}
 		if !emit(r.Elements) {
-			return ctx.Err()
+			return s.ctx.Err()
 		}
 	}
-	return why(nil)
+	return s.why(nil)
+}
+
+// find is findElements with each identifier read into a FindResult.
+func (s *findSession) find(level netdicom.QRLevel, filter []*dicom.Element, emit func(FindResult) bool) error {
+	return s.findElements(level, filter, func(elems []*dicom.Element) bool {
+		return emit(elementsToFindResult(elems))
+	})
+}
+
+// why is the reason a query ended: the reason the association ended early, if
+// it did, outranks the "connection closed" error the abort itself produces.
+func (s *findSession) why(err error) error {
+	switch {
+	case s.timedOut.Load():
+		return fmt.Errorf("%s: %w", s.op, errNoResponse{queryIdleTimeout})
+	case s.ctx.Err() != nil:
+		return s.ctx.Err()
+	}
+	return err
+}
+
+// close releases the association without waiting for it to close.
+func (s *findSession) close() {
+	s.stop()
+	s.idle.Stop()
+	s.su.Release()
+}
+
+// closeAndWait releases the association and waits for it to close, so the next
+// one opened is not counted on top of it (ReleaseAndWait) — unless it was
+// aborted, when there is nothing to wait for.
+func (s *findSession) closeAndWait() {
+	if s.timedOut.Load() || s.ctx.Err() != nil {
+		s.close()
+		return
+	}
+	s.stop()
+	s.idle.Stop()
+	s.su.ReleaseAndWait(retrieveReleaseWait)
 }
 
 // Move sends a C-MOVE-RQ (PS3.4 C.4.2) for the given UIDs, directing the PACS

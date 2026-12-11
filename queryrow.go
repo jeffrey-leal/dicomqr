@@ -1,6 +1,8 @@
 package main
 
 import (
+	"image/color"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -20,6 +22,7 @@ import (
 // separate clicks.
 type queryRow struct {
 	widget.BaseWidget
+	tint     *canvas.Rectangle // behind the text, visible on a matching row
 	ct       *canvas.Text
 	nodeID   string
 	onTapped func(id string, mods fyne.KeyModifier)
@@ -29,12 +32,41 @@ type queryRow struct {
 
 func newQueryRow(onTapped func(id string, mods fyne.KeyModifier), onMenu func(id string, pos fyne.Position)) *queryRow {
 	qr := &queryRow{
+		tint:     canvas.NewRectangle(color.Transparent),
 		ct:       canvas.NewText("", theme.Color(theme.ColorNameForeground)),
 		onTapped: onTapped,
 		onMenu:   onMenu,
 	}
+	qr.tint.Hide()
 	qr.ExtendBaseWidget(qr)
 	return qr
+}
+
+// show fills the row in for node id: its label in the configured selection
+// appearance when selected (an empty SelectionColor follows the theme's primary
+// colour), over a tint when it is a row being looked for.
+func (qr *queryRow) show(id string, model *resultsModel, sel *nodeSelection, cfg *Settings) {
+	qr.nodeID = id
+	qr.ct.Text = model.labelFor(id) + model.hiddenNote(id)
+	qr.ct.TextSize = theme.TextSize()
+	if sel.Selected(id) {
+		if cfg.SelectionColor != "" {
+			qr.ct.Color = hexToColor(cfg.SelectionColor)
+		} else {
+			qr.ct.Color = theme.Color(theme.ColorNamePrimary)
+		}
+		qr.ct.TextStyle = fyne.TextStyle{Bold: cfg.SelectionBold, Italic: cfg.SelectionItalic}
+	} else {
+		qr.ct.Color = theme.Color(theme.ColorNameForeground)
+		qr.ct.TextStyle = fyne.TextStyle{}
+	}
+	if model.highlighted(id) {
+		qr.tint.FillColor = matchTint()
+		qr.tint.Show()
+	} else {
+		qr.tint.Hide()
+	}
+	qr.Refresh()
 }
 
 func (qr *queryRow) Tapped(*fyne.PointEvent) {
@@ -50,7 +82,7 @@ func (qr *queryRow) MouseUp(e *desktop.MouseEvent) {
 }
 
 func (qr *queryRow) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(container.New(rowLayout{}, qr.ct))
+	return widget.NewSimpleRenderer(container.NewStack(qr.tint, container.New(rowLayout{}, qr.ct)))
 }
 
 func (qr *queryRow) TappedSecondary(e *fyne.PointEvent) {

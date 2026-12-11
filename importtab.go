@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -108,22 +107,7 @@ func buildImportContent(a fyne.App, w fyne.Window, cfg *Settings, cat *catalog, 
 		model.isBranch,
 		func(_ bool) fyne.CanvasObject { return newQueryRow(onTapped, onMenu) },
 		func(id widget.TreeNodeID, _ bool, node fyne.CanvasObject) {
-			row := node.(*queryRow)
-			row.nodeID = id
-			row.ct.Text = model.labelFor(id)
-			row.ct.TextSize = theme.TextSize()
-			if sel.Selected(id) {
-				if cfg.SelectionColor != "" {
-					row.ct.Color = hexToColor(cfg.SelectionColor)
-				} else {
-					row.ct.Color = theme.Color(theme.ColorNamePrimary)
-				}
-				row.ct.TextStyle = fyne.TextStyle{Bold: cfg.SelectionBold, Italic: cfg.SelectionItalic}
-			} else {
-				row.ct.Color = theme.Color(theme.ColorNameForeground)
-				row.ct.TextStyle = fyne.TextStyle{}
-			}
-			row.Refresh()
+			node.(*queryRow).show(id, model, sel, cfg)
 		},
 	)
 	treeCollapseFix(tree)
@@ -217,36 +201,7 @@ func buildImportContent(a fyne.App, w fyne.Window, cfg *Settings, cat *catalog, 
 	destLabel := widget.NewLabel(cfg.DownloadDir)
 	destLabel.Truncation = fyne.TextTruncateEllipsis
 
-	filterEntry := widget.NewEntry()
-	filterEntry.SetPlaceHolder("Filter results…")
-	var filterDebounce *time.Timer
-	filterEntry.OnChanged = func(s string) {
-		if filterDebounce != nil {
-			filterDebounce.Stop()
-		}
-		filterDebounce = time.AfterFunc(150*time.Millisecond, func() {
-			fyne.Do(func() {
-				model.setFilter(s)
-				if s != "" {
-					tree.OpenAllBranches()
-				}
-				tree.Refresh()
-			})
-		})
-	}
-
-	filterBar := container.NewBorder(nil, nil, nil,
-		container.NewHBox(
-			widget.NewButton("Expand All", func() { tree.OpenAllBranches() }),
-			widget.NewButton("Collapse All", func() { collapseAllTree(tree) }),
-			widget.NewButton("Clear", func() {
-				filterEntry.SetText("")
-				model.setFilter("")
-				tree.Refresh()
-			}),
-		),
-		filterEntry,
-	)
+	filterBar := newFilterBar(model, sel, tree)
 
 	importBtn := widget.NewButton("Import Selected", func() {
 		paths := sel.Paths(seriesFiles)

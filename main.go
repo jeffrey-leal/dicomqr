@@ -355,6 +355,10 @@ func main() {
 	clockLabel := widget.NewLabel("")
 	queryProgress := widget.NewProgressBarInfinite()
 	queryProgress.Hide()
+	// cancelSearchBtn stops a search for a series description, the one part of
+	// a query that can run long with results worth keeping. Shown only then.
+	cancelSearchBtn := widget.NewButton("Cancel search", nil)
+	cancelSearchBtn.Hide()
 	progressBar := widget.NewProgressBar()
 	progressBar.Hide()
 
@@ -411,7 +415,7 @@ func main() {
 	}()
 
 	statusBar := container.NewVBox(
-		container.NewHBox(connLED, statusLabel, layout.NewSpacer(), clockLabel),
+		container.NewHBox(connLED, statusLabel, layout.NewSpacer(), cancelSearchBtn, clockLabel),
 		queryProgress,
 		progressBar,
 	)
@@ -455,7 +459,7 @@ func main() {
 		if uid == "" {
 			uid = studyUID
 		}
-		retrieveItem := fyne.NewMenuItem("Retrieve", func() { startRetrieve([]string{id}) })
+		retrieveItem := fyne.NewMenuItem("Retrieve"+model.hiddenNote(id), func() { startRetrieve([]string{id}) })
 		copyUID := fyne.NewMenuItem("Copy UID", func() { w.Clipboard().SetContent(uid) })
 		copyLabel := fyne.NewMenuItem("Copy label", func() { w.Clipboard().SetContent(model.labelFor(id)) })
 		popup := widget.NewPopUpMenu(fyne.NewMenu("",
@@ -471,24 +475,7 @@ func main() {
 		model.isBranch,
 		func(_ bool) fyne.CanvasObject { return newQueryRow(onTapped, onMenu) },
 		func(id widget.TreeNodeID, _ bool, node fyne.CanvasObject) {
-			row := node.(*queryRow)
-			row.nodeID = id
-			row.ct.Text = model.labelFor(id)
-			row.ct.TextSize = theme.TextSize()
-			if sel.Selected(id) {
-				// Selected rows use the user-configured appearance (Phase 5-2E);
-				// an empty SelectionColor follows the theme's primary colour.
-				if cfg.SelectionColor != "" {
-					row.ct.Color = hexToColor(cfg.SelectionColor)
-				} else {
-					row.ct.Color = theme.Color(theme.ColorNamePrimary)
-				}
-				row.ct.TextStyle = fyne.TextStyle{Bold: cfg.SelectionBold, Italic: cfg.SelectionItalic}
-			} else {
-				row.ct.Color = theme.Color(theme.ColorNameForeground)
-				row.ct.TextStyle = fyne.TextStyle{}
-			}
-			row.Refresh()
+			node.(*queryRow).show(id, model, sel, &cfg)
 		},
 	)
 	treeCollapseFix(tree)
@@ -550,6 +537,7 @@ func main() {
 					sel.MarkChildrenSelected(id)
 				}
 				model.applyFilter()
+				sel.Prune()
 				tree.RefreshItem(id)
 			})
 		}()
@@ -570,6 +558,8 @@ func main() {
 	accessionEntry.SetPlaceHolder("Accession number")
 	studyDescEntry := widget.NewEntry()
 	studyDescEntry.SetPlaceHolder("Any part, e.g. chest")
+	seriesDescEntry := widget.NewEntry()
+	seriesDescEntry.SetPlaceHolder("Any part, e.g. mprage")
 	studyDateFromEntry := widget.NewDateEntry()
 	studyDateFromEntry.Validator = nil
 	studyDateToEntry := widget.NewDateEntry()
@@ -580,7 +570,10 @@ func main() {
 
 	// clearResults empties the Query Results tree and its selection, stops any
 	// query still running, and bumps resultsGen so nothing already in flight —
-	// query batches, series lazy-loads — can post into the emptied tree.
+	// query batches, series lazy-loads — can post into the emptied tree. It
+	// also closes every branch: Fyne remembers the open ones by ID, so a study
+	// found again by the next search would come up open, and an already open
+	// study never asks for its series.
 	clearResults := func() {
 		if cancelQuery != nil {
 			cancelQuery()
@@ -589,12 +582,82 @@ func main() {
 		model.clear()
 		sel.Clear()
 		queryProgress.Hide()
-		tree.Refresh()
+		cancelSearchBtn.Hide()
+		collapseAllTree(tree)
+	}
+
+	// askDuringQuery puts a question to the user from a query's goroutine and
+	// waits for the answer; a query cancelled or superseded meanwhile is a no.
+	askDuringQuery := func(ctx context.Context, gen int, title, question string) bool {
+		answer := make(chan bool, 1)
+		fyne.Do(func() {
+			if gen != resultsGen {
+				answer <- false
+				return
+			}
+			dialog.ShowConfirm(title, question, func(ok bool) { answer <- ok }, w)
+		})
+		select {
+		case ok := <-answer:
+			return ok
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	// findStudiesWithSeries keeps the studies with a series whose description
+	// f matches (searchSeries), reporting progress and offering to cancel while
+	// it asks the server. Cancelled, it keeps what had matched by then and
+	// stopped is true. Runs on a query's goroutine.
+	findStudiesWithSeries := func(ctx context.Context, gen int, cl *DicomClient, limit int,
+		studies []FindResult, f descriptionFilter) (kept []FindResult, found seriesSearch, stopped bool) {
+
+		ctx, stop := context.WithCancel(ctx)
+		defer stop()
+		onUI := func(do func()) {
+			fyne.Do(func() {
+				if gen == resultsGen {
+					do()
+				}
+			})
+		}
+		onUI(func() {
+			cancelSearchBtn.OnTapped = stop
+			cancelSearchBtn.Show()
+		})
+		var done, matched atomic.Int64
+		publish := func() {
+			text := fmt.Sprintf("Checking the series of %s… %d done, %d match",
+				plural(len(studies), "study", "studies"), done.Load(), matched.Load())
+			onUI(func() { statusLabel.SetText(text) })
+		}
+		publish()
+		stopReporting := startPacedProgress(scanProgressInterval, publish)
+		list := func(ctx context.Context, uids []string, each func(int, []FindResult, error)) {
+			cl.listSeriesOfStudies(ctx, uids, limit, each)
+		}
+		kept, found = searchSeries(ctx, list, studies, f, func(d, m int) {
+			done.Store(int64(d))
+			matched.Store(int64(m))
+		})
+		stopReporting()
+		onUI(cancelSearchBtn.Hide)
+		if found.unchecked > 0 {
+			logWarn("query: the series of %d of %d studies could not be checked: %v",
+				found.unchecked, len(studies), found.err)
+		}
+		return kept, found, ctx.Err() != nil
 	}
 
 	doSearch := func() {
 		if getState() != stateConnected || getClient() == nil {
 			dialog.ShowInformation("Not connected", "Connect to a DICOM server first.", w)
+			return
+		}
+		if newDescriptionFilter(seriesDescEntry.Text) != "" && getActiveProfile().InfoModel == "patient-study-only" {
+			dialog.ShowInformation("Series Description",
+				"This server's profile uses the Patient/Study Only information model, which has no series to search.\n\n"+
+					"Clear the Series Description field, or change the profile's information model in Preferences.", w)
 			return
 		}
 
@@ -625,8 +688,13 @@ func main() {
 				"StudyDateFrom":   dateFrom,
 				"StudyDateTo":     dateTo,
 			}
-			// Not a query parameter: applied to what comes back (queryfilter.go).
+			// Not query parameters: applied to what comes back (queryfilter.go,
+			// seriessearch.go).
 			descFilter := newDescriptionFilter(studyDescEntry.Text)
+			seriesFilter := newDescriptionFilter(seriesDescEntry.Text)
+			// A retrieve in progress is already using the associations the
+			// server allows us.
+			retrieving := retrieveInFlight
 
 			// Build one param set per selected modality so each query is a single
 			// modality filter — PACS multi-value matching is unreliable across vendors.
@@ -725,6 +793,30 @@ func main() {
 					return
 				}
 				allResults, counts := descFilter.apply(allResults)
+
+				var found seriesSearch
+				var stopped bool
+				if n := len(allResults); seriesFilter != "" && n > 0 {
+					if n > seriesSearchConfirmAbove &&
+						!askDuringQuery(ctx, gen, "Series Description", seriesSearchConfirmText(n)) {
+						fyne.Do(func() {
+							if gen != resultsGen {
+								return
+							}
+							queryProgress.Hide()
+							statusLabel.SetText(fmt.Sprintf("Query cancelled — %s found, series not searched",
+								plural(n, "study", "studies")))
+						})
+						return
+					}
+					limit := prof.parallelTransfers()
+					if retrieving {
+						limit = 1
+					}
+					allResults, found, stopped = findStudiesWithSeries(ctx, gen, cl, limit, allResults, seriesFilter)
+					counts = counts.withSeries(len(allResults), found)
+				}
+
 				// Insert results in batches across successive UI frames so the
 				// window stays responsive on large result sets and the live count
 				// actually paints; inserting everything in one fyne.Do would freeze
@@ -745,7 +837,17 @@ func main() {
 							model.addStudy(r.PatientName, r.PatientID, r.StudyInstanceUID,
 								r.StudyDate, r.StudyDescription, r.AccessionNumber, r.ModalitiesInStudy)
 							model.setStudyCounts(r.StudyInstanceUID, r.NumStudySeries, r.NumStudyInstances)
+							series, searched := found.series[r.StudyInstanceUID]
+							if !searched {
+								continue
+							}
+							for _, sr := range series {
+								model.addSeries(r.StudyInstanceUID, sr.SeriesInstanceUID,
+									sr.Modality, sr.SeriesNumber, sr.SeriesDescription, sr.NumInstances)
+							}
+							model.markSeriesLoaded("S:" + r.StudyInstanceUID)
 						}
+						model.seriesFilter = seriesFilter
 						statusLabel.SetText(fmt.Sprintf("Loading results… %d/%d", shown, total))
 						tree.Refresh()
 					})
@@ -756,23 +858,27 @@ func main() {
 						return
 					}
 					model.applyFilter()
+					sel.Prune()
 					tree.Refresh()
 					queryProgress.Hide()
+					// A search for a series description opens the studies it
+					// found: their series are loaded, and the marked rows are
+					// the answer.
+					if seriesFilter != "" {
+						tree.OpenAllBranches()
+					}
+					statusLabel.SetText(queryStatus(counts, firstErr, found, stopped))
 					if firstErr != nil {
 						// Some matches arrived before a query failed (or the
-						// server stopped responding): say the list is
-						// incomplete rather than present it as everything.
-						statusLabel.SetText(fmt.Sprintf("Query incomplete — %s, then: %v", counts, firstErr))
+						// server stopped responding), so the list is incomplete.
 						logWarn("query: incomplete after %d studies: %v", counts.received, firstErr)
-					} else {
-						statusLabel.SetText(fmt.Sprintf("Query complete — %s", counts))
 					}
 				})
 			}()
 		}
 
-		// The study description is left out: it does not limit what the server
-		// sends, so a search on it alone is as unconstrained as one on nothing.
+		// The descriptions are left out: they do not limit what the server
+		// sends, so a search on them alone is as unconstrained as one on nothing.
 		noParams := patientNameEntry.Text == "" &&
 			patientIDEntry.Text == "" &&
 			accessionEntry.Text == "" &&
@@ -781,7 +887,8 @@ func main() {
 			len(modalityCheck.Selected) == 0
 		if noParams {
 			dialog.ShowConfirm("Warning",
-				newDescriptionFilter(studyDescEntry.Text).unconstrainedWarning(),
+				unconstrainedQueryWarning(newDescriptionFilter(studyDescEntry.Text) != "" ||
+					newDescriptionFilter(seriesDescEntry.Text) != ""),
 				func(ok bool) {
 					if ok {
 						runSearch()
@@ -797,6 +904,7 @@ func main() {
 		patientIDEntry.SetText("")
 		accessionEntry.SetText("")
 		studyDescEntry.SetText("")
+		seriesDescEntry.SetText("")
 		studyDateFromEntry.Validator = nil
 		studyDateFromEntry.SetDate(nil)
 		studyDateToEntry.Validator = nil
@@ -838,6 +946,7 @@ func main() {
 		doSearch()
 	}
 	studyDescEntry.OnSubmitted = func(_ string) { doSearchAndClose() }
+	seriesDescEntry.OnSubmitted = func(_ string) { doSearchAndClose() }
 
 	// ── Connection panel ─────────────────────────────────────────────────────
 	profileNames := func() []string {
@@ -1088,6 +1197,7 @@ func main() {
 					widget.NewLabel("Patient ID"), patientIDEntry,
 					widget.NewLabel("Accession No"), accessionEntry,
 					widget.NewLabel("Study Description"), studyDescEntry,
+					widget.NewLabel("Series Description"), seriesDescEntry,
 					widget.NewLabel("Study Date From"), studyDateFromEntry,
 					widget.NewLabel("Study Date To"), studyDateToEntry,
 					widget.NewLabel("Modality"), modalityCheck,
@@ -1721,35 +1831,7 @@ func main() {
 	)
 
 	// ── Search bar (filter above tree) ───────────────────────────────────────
-	filterEntry := widget.NewEntry()
-	filterEntry.SetPlaceHolder("Filter results…")
-	var filterDebounce *time.Timer
-	filterEntry.OnChanged = func(s string) {
-		if filterDebounce != nil {
-			filterDebounce.Stop()
-		}
-		filterDebounce = time.AfterFunc(150*time.Millisecond, func() {
-			fyne.Do(func() {
-				model.setFilter(s)
-				if s != "" {
-					tree.OpenAllBranches()
-				}
-				tree.Refresh()
-			})
-		})
-	}
-	filterBar := container.NewBorder(nil, nil, nil,
-		container.NewHBox(
-			widget.NewButton("Expand All", func() { tree.OpenAllBranches() }),
-			widget.NewButton("Collapse All", func() { collapseAllTree(tree) }),
-			widget.NewButton("Clear", func() {
-				filterEntry.SetText("")
-				model.setFilter("")
-				tree.Refresh()
-			}),
-		),
-		filterEntry,
-	)
+	filterBar := newFilterBar(model, sel, tree)
 
 	// ── Keyboard shortcuts ────────────────────────────────────────────────────
 	w.Canvas().AddShortcut(

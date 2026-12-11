@@ -334,12 +334,32 @@ func (s *nodeSelection) Clear() {
 	s.refreshAll()
 }
 
-// Prune drops selected ids no longer present in the model, e.g. after a
-// reload replaces the tree contents.
+// Prune drops from the selection every row no longer in the tree — gone from
+// the model, e.g. after a reload replaced its contents, or hidden by the filter
+// — and then the flag of any branch left with an unselected row beneath it.
+//
+// The second half is what keeps a filter safe. A patient selected while some of
+// its studies are hidden stands for the ones shown; once the filter is cleared
+// the same flag would cover all of them, and a Delete would reach studies that
+// were never on screen when the patient was chosen.
 func (s *nodeSelection) Prune() {
 	for id := range s.nodes {
-		if _, ok := s.model.nodes[id]; !ok {
+		if !s.model.shown(id) {
 			delete(s.nodes, id)
+		}
+	}
+	// Studies before patients: a study losing its flag costs its patient's.
+	for _, kind := range []string{kindStudy, kindPatient} {
+		for id := range s.nodes {
+			if s.model.nodes[id].kind != kind {
+				continue
+			}
+			for _, child := range s.model.childUIDs(id) {
+				if !s.nodes[child] {
+					delete(s.nodes, id)
+					break
+				}
+			}
 		}
 	}
 }
