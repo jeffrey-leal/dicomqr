@@ -31,7 +31,7 @@ import (
 	"github.com/grailbio/go-dicom/dicomlog"
 )
 
-const version = "1.27.0"
+const version = "1.28.0"
 
 // LED colours for connection and SCP state indicators.
 var (
