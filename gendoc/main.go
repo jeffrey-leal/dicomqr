@@ -518,7 +518,7 @@ func buildContent(d Formatter) {
 	d.P("dicomqr is a Windows desktop application for querying, retrieving, and managing DICOM medical imaging studies. It communicates with PACS servers using standard DICOM networking services and includes tools for browsing, previewing, importing, routing, and deleting local DICOM files.")
 	d.P("Key capabilities:")
 	d.Bullet("Connect to any DICOM-compatible PACS server using configurable server profiles")
-	d.Bullet("Search for studies by patient name, patient ID, accession number, date range, and modality")
+	d.Bullet("Search for studies by patient name, patient ID, accession number, study description, date range, and modality")
 	d.Bullet("Browse query results in an expandable Patient > Study > Series tree, sorted alphabetically, chronologically, and numerically")
 	d.Bullet("Retrieve entire studies or individual series to a local folder using C-MOVE or C-GET")
 	d.Bullet("Automatically organise downloaded files by patient, study, and series")
@@ -632,16 +632,18 @@ func buildContent(d Formatter) {
 		{"Patient Name", "Matches the DICOM Patient Name attribute. Supports DICOM wildcard characters: `*` matches any sequence of characters, `?` matches a single character. Format: FAMILY^GIVEN or a partial name with wildcards (e.g. DOE*). A trailing `*` is appended automatically if the value does not already end with one. Leave blank to match all patients."},
 		{"Patient ID", "Matches the DICOM Patient ID (MRN). Supports wildcards. A trailing `*` is appended automatically. Leave blank to match all IDs."},
 		{"Accession No", "Matches the DICOM Accession Number. Supports wildcards. A trailing `*` is appended automatically. Leave blank to match all accession numbers."},
+		{"Study Description", "Lists only the studies whose Study Description contains this text, anywhere in it and whatever the case: `chest` finds CT CHEST W/O CONTRAST. Wildcards are not needed, and a `*` at either end is ignored. A study with no description is not listed. Leave blank to list every study."},
 		{"Study Date From", "The start of the study date range. Click the calendar icon to open a month-view date picker and select a date, or type directly into the field. Leave blank for no lower bound."},
 		{"Study Date To", "The end of the study date range. Click the calendar icon to open a month-view date picker and select a date, or type directly into the field. Leave blank for no upper bound."},
 		{"Modality", "Restricts results to one or more imaging modalities. Tick any combination: CT, MR, PT, NM, US, CR, DX, XA, RF. When multiple modalities are ticked, a separate query is sent for each and the results are merged. Leave all checkboxes unticked to include all modalities."},
 	})
-	d.P("At least one field should be populated before searching. Sending a completely unconstrained query (all fields blank, no modalities ticked) may return a very large result set or be rejected by the PACS.")
+	d.P("At least one field other than Study Description should be populated before searching. Sending a completely unconstrained query (all the other fields blank, no modalities ticked) may return a very large result set or be rejected by the PACS, so dicomqr asks you to confirm it first.")
+	d.P("Study Description works differently from the other fields: dicomqr applies it to the studies the PACS returns, rather than asking the PACS to. A DICOM server matches descriptions case-sensitively, so one asked for chest would leave out CT CHEST without saying so. This means a description shortens the list but not the query. On a busy PACS, combine it with a date range or a modality. If the PACS limits how many studies it returns, a matching study beyond that limit is not found.")
 
 	d.H2("5.3  Running a Search")
-	d.P("With the Filters panel open, click Search inside the panel, or click the Search button in the server row, or press Ctrl+Enter. The panel closes, the results tree clears, and the query is sent to the PACS. The status bar shows \"Querying…\" during the search and reports the number of studies returned when complete.")
+	d.P("With the Filters panel open, click Search inside the panel, or click the Search button in the server row, or press Ctrl+Enter. The panel closes, the results tree clears, and the query is sent to the PACS. The status bar shows \"Querying…\" during the search and reports the number of studies returned when complete or, with a Study Description entered, how many of them match.")
 	d.P("A search cannot hang. Connecting gives up after the profile's Connect timeout, and once connected the search fails if the server sends nothing for 60 seconds; every match that arrives restarts the clock, so a long list that keeps coming is never cut off. If the server stops part-way, the studies already received are kept and the status bar says the list is incomplete and why, rather than reporting it as complete. The same limits apply when a study's series are listed and to worklist queries.")
-	d.P("Pressing Enter while the cursor is in the Patient Name, Patient ID, or Accession No field also runs the search and closes the panel.")
+	d.P("Pressing Enter while the cursor is in the Patient Name, Patient ID, Accession No, or Study Description field also runs the search and closes the panel.")
 
 	d.H2("5.4  Clearing the Search")
 	d.P("Click Clear inside the Filters panel to reset all search fields to their defaults and clear the results tree. Alternatively, select Query > Clear results.")
@@ -1145,6 +1147,8 @@ func buildContent(d Formatter) {
 		{"Query in progress", "`Querying…`"},
 		{"Loading results into the tree", "`Loading results… <N>/<total>`"},
 		{"Query complete", "`Query complete — <N> studies`"},
+		{"Query complete, with a Study Description entered", "`Query complete — <M> of <N> studies match`"},
+		{"Query complete, but the PACS sends no study descriptions to match", "`Query complete — no match among <N> studies: the server sent no study descriptions`"},
 		{"Query cut short (some studies received)", "`Query incomplete — <N> studies, then: <reason>`"},
 		{"Query error", "`Query error: <reason>`"},
 		{"Retrieve starting", "`Starting retrieve of <N> studies…`"},

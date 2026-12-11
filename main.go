@@ -568,6 +568,8 @@ func main() {
 	patientIDEntry.SetPlaceHolder("Patient ID")
 	accessionEntry := widget.NewEntry()
 	accessionEntry.SetPlaceHolder("Accession number")
+	studyDescEntry := widget.NewEntry()
+	studyDescEntry.SetPlaceHolder("Any part, e.g. chest")
 	studyDateFromEntry := widget.NewDateEntry()
 	studyDateFromEntry.Validator = nil
 	studyDateToEntry := widget.NewDateEntry()
@@ -623,6 +625,8 @@ func main() {
 				"StudyDateFrom":   dateFrom,
 				"StudyDateTo":     dateTo,
 			}
+			// Not a query parameter: applied to what comes back (queryfilter.go).
+			descFilter := newDescriptionFilter(studyDescEntry.Text)
 
 			// Build one param set per selected modality so each query is a single
 			// modality filter — PACS multi-value matching is unreliable across vendors.
@@ -720,6 +724,7 @@ func main() {
 					})
 					return
 				}
+				allResults, counts := descFilter.apply(allResults)
 				// Insert results in batches across successive UI frames so the
 				// window stays responsive on large result sets and the live count
 				// actually paints; inserting everything in one fyne.Do would freeze
@@ -757,16 +762,17 @@ func main() {
 						// Some matches arrived before a query failed (or the
 						// server stopped responding): say the list is
 						// incomplete rather than present it as everything.
-						statusLabel.SetText(fmt.Sprintf("Query incomplete — %s, then: %v",
-							plural(total, "study", "studies"), firstErr))
-						logWarn("query: incomplete after %d studies: %v", total, firstErr)
+						statusLabel.SetText(fmt.Sprintf("Query incomplete — %s, then: %v", counts, firstErr))
+						logWarn("query: incomplete after %d studies: %v", counts.received, firstErr)
 					} else {
-						statusLabel.SetText(fmt.Sprintf("Query complete — %d studies", total))
+						statusLabel.SetText(fmt.Sprintf("Query complete — %s", counts))
 					}
 				})
 			}()
 		}
 
+		// The study description is left out: it does not limit what the server
+		// sends, so a search on it alone is as unconstrained as one on nothing.
 		noParams := patientNameEntry.Text == "" &&
 			patientIDEntry.Text == "" &&
 			accessionEntry.Text == "" &&
@@ -775,7 +781,7 @@ func main() {
 			len(modalityCheck.Selected) == 0
 		if noParams {
 			dialog.ShowConfirm("Warning",
-				"No search parameters have been specified.\n\nRunning an unconstrained query may retrieve a large number of results and place unnecessary load on the PACS server.\n\nDo you want to proceed?",
+				newDescriptionFilter(studyDescEntry.Text).unconstrainedWarning(),
 				func(ok bool) {
 					if ok {
 						runSearch()
@@ -790,6 +796,7 @@ func main() {
 		patientNameEntry.SetText("")
 		patientIDEntry.SetText("")
 		accessionEntry.SetText("")
+		studyDescEntry.SetText("")
 		studyDateFromEntry.Validator = nil
 		studyDateFromEntry.SetDate(nil)
 		studyDateToEntry.Validator = nil
@@ -830,6 +837,7 @@ func main() {
 		}
 		doSearch()
 	}
+	studyDescEntry.OnSubmitted = func(_ string) { doSearchAndClose() }
 
 	// ── Connection panel ─────────────────────────────────────────────────────
 	profileNames := func() []string {
@@ -1079,6 +1087,7 @@ func main() {
 					widget.NewLabel("Patient Name"), patientNameEntry,
 					widget.NewLabel("Patient ID"), patientIDEntry,
 					widget.NewLabel("Accession No"), accessionEntry,
+					widget.NewLabel("Study Description"), studyDescEntry,
 					widget.NewLabel("Study Date From"), studyDateFromEntry,
 					widget.NewLabel("Study Date To"), studyDateToEntry,
 					widget.NewLabel("Modality"), modalityCheck,

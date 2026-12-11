@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Search by study description.** The Filters panel on the PACS Query tab has a *Study Description* field. Type any part of a description, in upper or lower case, and only the studies whose description contains it are listed: "chest" finds "CT CHEST W/O CONTRAST". The status bar says how many of the studies found match, such as "12 of 340 studies match". dicomqr does the matching itself once the PACS has answered, because DICOM servers match descriptions case-sensitively and would leave studies out without saying so. A description therefore shortens the list but not the query, so on a busy PACS combine it with a date range or a modality. Searching on a description alone asks for confirmation first, as searching on nothing does.
+
 ## [1.27.0] — 2026-12-10
 
 ### Added
